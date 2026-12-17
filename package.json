@@ -1,0 +1,15 @@
+{
+  "name": "story-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Story Studio: browser-native non-map presentation & narrated deck authoring tool extracted from rumb/src/story/core.",
+  "scripts": {
+    "sync-core": "node scripts/sync-story-core.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "source": "rumb",
+  "rumbVersion": "1.0.0",
+  "commit": "d66d0a70fa47fc3c498dac661fe247a5473f6f6d",
+  "dirty": false,
+  "files": [
+    "src/story/core/annotations.js",
+    "src/story/core/captions.js",
+    "src/story/core/crypto.js",
+    "src/story/core/handout-layout.js",
+    "src/story/core/markdown.js",
+    "src/story/core/media.js",
+    "src/story/core/model.js",
+    "src/story/core/pack.js",
+    "src/story/core/player.css",
+    "src/story/core/player.js",
+    "src/story/core/presenter-sync.js",
+    "src/story/core/sketch.js",
+    "src/story/core/table.js",
+    "src/story/record.js",
+    "src/ui/dom.js",
+    "src/ui/icons.js"
+  ],
+  "syncedAt": "2026-12-17T07:27:31.085Z"
+}
