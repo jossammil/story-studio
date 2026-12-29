@@ -1,7 +1,7 @@
 {
   "source": "rumb",
   "rumbVersion": "1.0.0",
-  "commit": "b87b3fd7d245773b657fe12b46be1bdb35283333",
+  "commit": "f94568315358cddf66a535dc385324e357251ac2",
   "dirty": false,
   "files": [
     "src/core/bridge-channel.js",
@@ -23,5 +23,5 @@
     "src/ui/dom.js",
     "src/ui/icons.js"
   ],
-  "syncedAt": "2026-12-29T17:31:29.468Z"
+  "syncedAt": "2026-12-29T17:49:00.071Z"
 }
