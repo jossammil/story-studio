@@ -35,3 +35,11 @@ test("Story Studio package has zero GIS or MapLibre dependencies", () => {
   assert.ok(!deps["@duckdb/duckdb-wasm"]);
   assert.ok(!deps["pmtiles"]);
 });
+
+test("Story Studio tells a paired tab which scenes it takes, and that it has no map", async () => {
+  const { CAPABILITIES } = await import("../src/bridge.js");
+  const { peerTakes, storyTypes } = await import("../src/core/bridge-channel.js");
+  assert.deepEqual([...storyTypes(CAPABILITIES)], ["image", "table", "sketch", "html"]);
+  assert.equal(peerTakes(CAPABILITIES, "story.add"), true);
+  assert.equal(peerTakes(CAPABILITIES, "layer"), false);
+});
