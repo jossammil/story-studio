@@ -1,0 +1,89 @@
+# Copies the story engine and the pairing protocol from rumb's main branch,
+# and publishes them when the unit and browser checks pass (modelled on denr's
+# update-scratchy).
+name: Update story core
+
+on:
+  schedule:
+    - cron: "41 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-core
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: write
+    env:
+      RUMB_DIR: ${{ github.workspace }}/.rumb-upstream
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: jossammil/rumb
+          ref: main
+          path: .rumb-upstream
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Sync from rumb
+        id: sync
+        run: |
+          npm run sync-core
+          # VERSION.json changes with every rumb commit; only the files count.
+          if [ -z "$(git status --porcelain -- src ':!src/story/core/VERSION.json')" ]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'The story core is up to date.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Unit tests and build
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          npm ci
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium webkit
+      - name: Browser checks in Chromium
+        if: steps.sync.outputs.changed == 'true'
+        run: npm run e2e
+        env:
+          SHOTS: e2e-shots
+      - name: Browser checks in WebKit
+        if: steps.sync.outputs.changed == 'true'
+        run: npm run e2e
+        env:
+          BROWSER: webkit
+          SHOTS: e2e-shots
+      - name: Commit and publish
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(node -p "JSON.parse(require('fs').readFileSync('src/story/core/VERSION.json')).commit.slice(0, 7)")
+          git add src
+          git commit -m "Update story core to rumb $commit"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:main
+          # GITHUB_TOKEN pushes do not trigger the usual push workflow.
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "Updated the story core to rumb $commit after Chromium and WebKit checks; publication requested." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: core-update-browser-failures
+          path: e2e-shots

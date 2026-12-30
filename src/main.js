@@ -10,6 +10,7 @@ import {
   addScene,
   createStory,
   duplicateScene,
+  freshId,
   makeScene,
   moveScene,
   normalizeStories,
@@ -23,23 +24,52 @@ import { encryptPayload } from "./story/core/crypto.js";
 import { packSingleFile } from "./story/core/pack.js";
 import { parseDelimited } from "./story/core/table.js";
 import { extractExcalidrawFrames, svgToDataUrl } from "./story/core/sketch.js";
-import { h, saveBlob } from "./ui/dom.js";
+import { createBridge, openConnectDialog } from "./bridge.js";
+import { openDecks, saveProblem } from "./decks.js";
+import { h, report, saveBlob, toast } from "./ui/dom.js";
 
-const STORAGE_KEY = "story-studio.decks.v1";
 const noopStage = { mount() {}, show() {}, interrupt() {}, unmount() {}, setInteractive() {}, resize() {} };
 
-function loadDecks() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    const norm = normalizeStories(parsed);
-    if (norm.length) return norm;
-  } catch {}
-  let { story } = createStory([], { title: "Untitled deck", subtitle: "Made with Story Studio" });
-  story = addScene(story, makeScene(story, { title: "Welcome", narrative: "Edit this slide or add more scenes on the left.", stage: { type: "title" } }));
-  return [story];
+/** Where decks are kept; null when this browser has no IndexedDB (they last until the tab closes). */
+let store = null;
+let saveState = "saved";
+
+function setSaveState(state, error) {
+  if (state === "failed" && saveState !== "failed") toast(saveProblem(error), { error: true });
+  saveState = state;
+  const el = document.getElementById("st-saved");
+  if (el) el.textContent = saveText();
+}
+const saveText = () =>
+  !store ? "Not kept in this browser: save a .story.json" : { saving: "Saving…", saved: "Saved in this browser", failed: "Not saved" }[saveState];
+
+/** Another tab saved this deck: show what it saved, unless this tab has changes of its own waiting. */
+async function reloadDeck(id) {
+  const [fresh] = normalizeStories([await store.get(id)]);
+  if (!fresh || store.unsaved(id)) return;
+  decks = decks.some((d) => d.id === id) ? decks.map((d) => (d.id === id ? fresh : d)) : [...decks, fresh];
+  render();
 }
 
-let decks = loadDecks();
+function firstDeck() {
+  let { story } = createStory([], { title: "Untitled deck", subtitle: "Made with Story Studio" });
+  story = addScene(story, makeScene(story, { title: "Welcome", narrative: "Edit this slide or add more scenes on the left.", stage: { type: "title" } }));
+  return story;
+}
+
+async function loadDecks() {
+  try {
+    store = await openDecks({ onState: setSaveState, onOther: (id) => reloadDeck(id).catch(report) });
+    const kept = normalizeStories(await store.list());
+    if (kept.length) return kept;
+  } catch (error) {
+    store = null;
+    report(new Error("Story Studio can't keep decks in this browser (" + (error?.message || error) + "). Save a .story.json before you close the tab."));
+  }
+  return [firstDeck()];
+}
+
+let decks = await loadDecks();
 let activeDeckId = decks[0].id;
 let activeSceneId = decks[0].scenes[0]?.id || null;
 let exportPassphrase = "";
@@ -48,10 +78,9 @@ const deck = () => decks.find((d) => d.id === activeDeckId) || decks[0];
 const scene = () => deck().scenes.find((s) => s.id === activeSceneId) || deck().scenes[0] || null;
 
 function save(nextDecks, rerender = true) {
+  const before = new Set(decks);
   decks = nextDecks;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(decks));
-  } catch {}
+  if (store) for (const d of decks) if (!before.has(d)) store.put(d);
   if (rerender) render();
 }
 
@@ -160,16 +189,50 @@ function openJson() {
     const f = input.files?.[0];
     if (!f) return;
     const raw = JSON.parse(await f.text());
-    const [imported] = normalizeStories(Array.isArray(raw) ? raw : [raw]);
+    let [imported] = normalizeStories(Array.isArray(raw) ? raw : [raw]);
     if (!imported) return alert("Could not read story JSON.");
+    // Every project numbers its stories from story1, so a taken id is most
+    // likely another deck: the file opens beside it, never over it.
+    if (decks.some((d) => d.id === imported.id)) imported = { ...imported, id: freshId("story", decks.map((d) => d.id)) };
     activeDeckId = imported.id;
     activeSceneId = imported.scenes[0]?.id || null;
-    save([...decks.filter((x) => x.id !== imported.id), imported]);
+    save([...decks, imported]);
   };
   input.click();
 }
 
+const bridge = createBridge({
+  getDecks: () => decks,
+  // The sender hears "added" only once the scene is stored.
+  async add({ stories, story, scene, message }) {
+    const [oldDecks, oldDeck, oldScene] = [decks, activeDeckId, activeSceneId];
+    activeDeckId = story.id;
+    activeSceneId = scene.id;
+    save(stories);
+    try {
+      await store?.flush();
+    } catch (error) {
+      // Take the scene out again; anything else typed meanwhile stays.
+      const prior = oldDecks.find((d) => d.id === story.id);
+      decks = decks.flatMap((d) => (d.id !== story.id ? [d] : prior ? [prior] : []));
+      if (prior) store.put(prior);
+      else store.drop(story.id);
+      activeDeckId = oldDeck;
+      activeSceneId = oldScene;
+      render();
+      throw new Error(saveProblem(error));
+    }
+    toast(message);
+  },
+  onState(online) {
+    toast(online ? "Connected to " + bridge.peer + "." : bridge.peer + " disconnected.");
+    render();
+    dispatchEvent(new Event("studio:bridge"));
+  },
+});
+
 function render() {
+  // Typing doesn't redraw, so handlers read deck() again: `d` is the deck as it was drawn.
   const root = document.getElementById("studio-root");
   const d = deck();
   const sc = scene();
@@ -202,6 +265,13 @@ function render() {
       },
     }),
     h("span", { class: "st-spacer" }),
+    h("span", { id: "st-saved", class: "st-note", text: saveText() }),
+    h("button", {
+      type: "button",
+      id: "st-connect",
+      text: bridge.online ? bridge.peer + " connected" : "Add from denr or scratchy…",
+      onclick: () => openConnectDialog(bridge, { onChange: render }),
+    }),
     h("button", { type: "button", text: "Open .story.json", onclick: openJson }),
     h("button", { type: "button", text: "Save .story.json", onclick: saveJson }),
     h("button", { type: "button", class: "primary", text: "Present", onclick: presentDeck }),
@@ -242,7 +312,7 @@ function render() {
             disabled: i === 0,
             onclick: (e) => {
               e.stopPropagation();
-              commitDeck(moveScene(d, item.id, i - 1));
+              commitDeck(moveScene(deck(), item.id, i - 1));
             },
           }),
           h("button", {
@@ -252,7 +322,7 @@ function render() {
             disabled: i === d.scenes.length - 1,
             onclick: (e) => {
               e.stopPropagation();
-              commitDeck(moveScene(d, item.id, i + 1));
+              commitDeck(moveScene(deck(), item.id, i + 1));
             },
           }),
         ),
@@ -311,17 +381,18 @@ function render() {
             { class: "st-row", style: "margin-bottom:10px" },
             h("strong", { text: `Scene · ${sc.stage.type}` }),
             h("span", { class: "st-spacer" }),
-            h("button", { type: "button", text: "Duplicate", onclick: () => commitDeck(duplicateScene(d, sc.id)) }),
+            h("button", { type: "button", text: "Duplicate", onclick: () => commitDeck(duplicateScene(deck(), sc.id)) }),
             h("button", {
               type: "button",
               text: "Delete",
               onclick: () => {
-                const next = removeScene(d, sc.id);
+                const next = removeScene(deck(), sc.id);
                 activeSceneId = next.scenes[0]?.id || null;
                 commitDeck(next);
               },
             }),
           ),
+          ["image", "sketch"].includes(sc.stage.type) && h("img", { class: "st-preview", src: sc.stage.src, alt: sc.stage.alt || "" }),
           h(
             "label",
             { class: "st-field" },
@@ -329,7 +400,7 @@ function render() {
             h("input", {
               type: "text",
               value: sc.title,
-              oninput: (e) => commitDeck(updateScene(d, sc.id, { title: e.target.value }), false),
+              oninput: (e) => commitDeck(updateScene(deck(), sc.id, { title: e.target.value }), false),
             }),
           ),
           h(
@@ -338,9 +409,8 @@ function render() {
             h("span", { text: "Slide / narrative text (Markdown)" }),
             h("textarea", {
               rows: 5,
-              value: sc.narrative,
-              oninput: (e) => commitDeck(updateScene(d, sc.id, { narrative: e.target.value }), false),
-            }),
+              oninput: (e) => commitDeck(updateScene(deck(), sc.id, { narrative: e.target.value }), false),
+            }, sc.narrative),
           ),
           h(
             "label",
@@ -348,9 +418,8 @@ function render() {
             h("span", { text: "Presenter notes (shown in Notes & 2nd-screen presenter window)" }),
             h("textarea", {
               rows: 3,
-              value: sc.notes,
-              oninput: (e) => commitDeck(updateScene(d, sc.id, { notes: e.target.value }), false),
-            }),
+              oninput: (e) => commitDeck(updateScene(deck(), sc.id, { notes: e.target.value }), false),
+            }, sc.notes),
           ),
           h(
             "label",
@@ -358,8 +427,8 @@ function render() {
             h("span", { text: "Transition" }),
             h(
               "select",
-              { onchange: (e) => commitDeck(updateScene(d, sc.id, { transition: { kind: e.target.value } })) },
-              Object.entries(TRANSITIONS).map(([k, v]) => h("option", { value: k, selected: sc.transition.kind === k, text: v })),
+              { onchange: (e) => commitDeck(updateScene(deck(), sc.id, { transition: { kind: e.target.value } })) },
+              Object.entries(TRANSITIONS).map(([k, v]) => h("option", { value: k, selected: sc.transition.kind === k, text: v.label })),
             ),
           ),
         )
@@ -370,3 +439,16 @@ function render() {
 }
 
 render();
+
+// A change still waiting is stored when the tab is hidden or closed.
+addEventListener("visibilitychange", () => document.visibilityState === "hidden" && store?.flush().catch(() => {}));
+addEventListener("pagehide", () => store?.flush().catch(() => {}));
+
+const room = new URLSearchParams(location.search).get("bridge");
+if (room) {
+  try {
+    bridge.connect(room);
+  } catch (error) {
+    report(error);
+  }
+}
