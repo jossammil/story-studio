@@ -244,11 +244,19 @@ const bridge = createBridge({
   onBusy: () => dispatchEvent(new Event("studio:bridge")),
 });
 
+/** Names the scene in the list again while its title or number is typed. */
+function relabel() {
+  const i = deck().scenes.indexOf(scene());
+  const label = document.querySelector(".st-item.active .st-item-title");
+  if (label) label.textContent = `${i + 1}. ${sceneLabel(scene(), i)}`;
+}
+
 /** A box for part of a slide's big number. */
 function statField(sc, key, label, max) {
   const edit = (value) => {
     const { stage } = deck().scenes.find((s) => s.id === sc.id);
     commitDeck(updateScene(deck(), sc.id, { stage: { ...stage, stat: { ...stage.stat, [key]: value } } }), false);
+    relabel();
   };
   return h("label", { class: "st-field" }, h("span", { text: label }), h("input", { type: "text", id: "st-stat-" + key, value: sc.stage.stat[key], maxlength: max, oninput: (e) => edit(e.target.value) }));
 }
@@ -443,7 +451,10 @@ function render() {
             h("input", {
               type: "text",
               value: sc.title,
-              oninput: (e) => commitDeck(updateScene(deck(), sc.id, { title: e.target.value }), false),
+              oninput: (e) => {
+                commitDeck(updateScene(deck(), sc.id, { title: e.target.value }), false);
+                relabel();
+              },
             }),
           ),
           sc.stage.stat && statField(sc, "value", "Number (such as 24%, 1 in 4 or $41,000)", LIMITS.statValue),

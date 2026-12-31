@@ -245,6 +245,7 @@ await check("big-number", async (open) => {
   await page.getByRole("button", { name: "+ Big number" }).click();
   await page.getByLabel(/^Number/).fill("24.8%");
   await page.getByLabel("What it counts").fill("of children live in poverty");
+  await page.locator(".st-item.active", { hasText: "2. 24.8% of children live in poverty" }).waitFor();
   await text(page).fill("Up from 22%.");
   await saved(page);
   if (shots) await page.screenshot({ path: path.join(shots, which + "-editor.png"), fullPage: true });
