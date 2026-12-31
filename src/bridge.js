@@ -1,7 +1,7 @@
 // Story Studio's side of the bridge: a DENR or scratchy tab on the same site
 // adds plots, tables, drawings and reports to its stories. The protocol is
 // rumb's file (npm run sync-core), so either app can send to rumb as well.
-import { bridgeUrl, isBridgeRoom, openBridgeChannel, parseBridgeRoom, peerName } from "./core/bridge-channel.js";
+import { bridgeUrl, busyText, isBridgeRoom, openBridgeChannel, parseBridgeRoom, peerName } from "./core/bridge-channel.js";
 import { STORY_CAPABILITIES, receiveScene, storyList } from "./story/core/receive.js";
 import { h } from "./ui/dom.js";
 
@@ -10,14 +10,19 @@ export const CAPABILITIES = Object.freeze({ app: "Story Studio", actions: Object
 /**
  * `getDecks()` lists the decks; `add(result)` stores what receiveScene() made
  * and rejects when it can't be saved, so the sender hears of it. `onState()` is
- * called when a tab comes or goes.
+ * called when a tab comes or goes, `onBusy()` when the other one turns out to be
+ * paired already.
  */
-export function createBridge({ getDecks, add, onState = () => {} }) {
+export function createBridge({ getDecks, add, onState = () => {}, onBusy = () => {} }) {
   let channel = null;
   const bridge = {
     room: null,
     get online() {
       return !!channel?.connected;
+    },
+    /** Who has the other tab's place, for busyText, or null. */
+    get busy() {
+      return channel?.busy || null;
     },
     /** The paired app's name. */
     peer: "",
@@ -40,7 +45,7 @@ export function createBridge({ getDecks, add, onState = () => {} }) {
           if (online) bridge.peer = peerName(caps, "DENR");
           onState(online);
         },
-        { capabilities: CAPABILITIES },
+        { capabilities: CAPABILITIES, onBusy },
       );
     },
     disconnect() {
@@ -60,7 +65,9 @@ export function openConnectDialog(bridge, { onChange = () => {} } = {}) {
   const say = () => {
     status.textContent = bridge.online
       ? bridge.peer + " connected. What it sends becomes the last scene of the deck you choose there."
-      : "Waiting for a tab. Open one below, or paste this link into one that is open.";
+      : bridge.busy
+        ? busyText(bridge.busy)
+        : "Waiting for a tab. Open one below, or paste this link into one that is open.";
   };
   const link = (folder, text, props) => h("a", { class: "st-button", href: bridgeUrl(folder, bridge.room), target: "_blank", rel: "noopener", text, ...props });
   const joinInput = h("input", { type: "text", placeholder: "Paste a pairing link…", "aria-label": "Pairing link or session id", autocomplete: "off", spellcheck: "false" });

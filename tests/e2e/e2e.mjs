@@ -6,9 +6,11 @@
 //   SHOTS=/some/dir npm run e2e    also save screenshots
 import { chromium, webkit } from "playwright";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import http from "node:http";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const which = process.env.BROWSER || "chromium";
 const only = process.env.ONLY ? new Set(process.env.ONLY.split(",")) : null;
@@ -79,6 +81,7 @@ await check("typing", async (open) => {
   // Each box keeps what the others were given, and shows it after a reload.
   const page = await open();
   await page.getByLabel("Deck title").fill("Rates in Mississippi");
+  await page.getByLabel(/^Byline/).fill("A. Author, 2026");
   await title(page).fill("Findings");
   await text(page).fill("Up **12%**.\nAgain.");
   await page.getByLabel(/^Presenter notes/).fill("Pause here");
@@ -86,6 +89,7 @@ await check("typing", async (open) => {
   await page.reload();
   const seen = [await page.getByLabel("Deck title").inputValue(), await title(page).inputValue(), await text(page).inputValue(), await page.getByLabel(/^Presenter notes/).inputValue()];
   expect(seen.join("|") === "Rates in Mississippi|Findings|Up **12%**.\nAgain.|Pause here", "after a reload: " + seen.join("|"));
+  expect((await page.getByLabel(/^Byline/).inputValue()) === "A. Author, 2026", "the byline was not kept");
   const moves = await page.getByLabel("Transition").locator("option").allTextContents();
   expect(moves.length > 1 && !moves.some((m) => m.includes("object")), "transitions listed: " + moves);
   await page.getByRole("button", { name: "Duplicate" }).click();
@@ -224,19 +228,101 @@ await check("connect-dialog", async (open) => {
   await dialog.getByRole("status").getByText("not a pairing link").waitFor();
   await dialog.getByLabel("Pairing link or session id").fill("https://example.org/scratchy/?bridge=" + ROOM);
   await dialog.getByRole("button", { name: "Join" }).click();
+  // A scratchy tab that is paired with rumb already says so.
   const other = await open();
+  await other.evaluate((room) => {
+    const ch = new BroadcastChannel("rumb-denr-v1-" + room);
+    ch.postMessage({ type: "busy", side: "denr", id: crypto.randomUUID(), app: "scratchy", peer: "RUMB" });
+  }, ROOM);
+  await dialog.getByRole("status").getByText("scratchy is paired with RUMB. Disconnect RUMB first.").waitFor();
   await pair(other, { app: "scratchy" });
   await dialog.getByRole("status").getByText("scratchy connected").waitFor();
   if (shots) await page.screenshot({ path: path.join(shots, which + "-connect.png") });
 });
 
+await check("big-number", async (open) => {
+  const page = await open();
+  await page.getByRole("button", { name: "+ Big number" }).click();
+  await page.getByLabel(/^Number/).fill("24.8%");
+  await page.getByLabel("What it counts").fill("of children live in poverty");
+  await text(page).fill("Up from 22%.");
+  await saved(page);
+  if (shots) await page.screenshot({ path: path.join(shots, which + "-editor.png"), fullPage: true });
+  await page.reload();
+  await page.locator(".st-item", { hasText: "24.8% of children live in poverty" }).click();
+  expect((await page.getByLabel(/^Number/).inputValue()) === "24.8%", "the number was not kept");
+  await page.getByRole("button", { name: "Present" }).click();
+  await page.locator(".sp-stat-value", { hasText: "24.8%" }).waitFor();
+  const [number, body] = await page.evaluate(() => [".sp-stat-value", ".sp-slide-inner"].map((q) => parseFloat(getComputedStyle(document.querySelector(q)).fontSize)));
+  expect(number > 5 * body, "the number is " + number + " px beside text of " + body);
+});
+
+/** Exports the deck shown, and opens the file from disk in a page of its own. */
+async function exported(page) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export .story.html" }).click()]);
+  const file = path.join(await mkdtemp(path.join(tmpdir(), "story-studio-")), download.suggestedFilename());
+  await download.saveAs(file);
+  const player = await page.context().newPage();
+  await player.goto(pathToFileURL(file).href);
+  await player.locator(".story-player").waitFor();
+  return { player, name: download.suggestedFilename(), html: await readFile(file, "utf8"), done: () => rm(path.dirname(file), { recursive: true }) };
+}
+
 await check("export", async (open) => {
   const page = await open();
+  await page.getByLabel("Deck title").fill("Santé: données / 2026");
+  await page.getByLabel(/^Byline/).fill("A. Author");
   await title(page).fill("Findings");
-  const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export .story.html" }).click();
-  const html = await readFile(await (await download).path(), "utf8");
-  expect(html.includes("Findings") && html.includes("<!doctype html>".slice(0, 9)), "the exported file does not hold the deck");
+  await page.getByLabel(/^Presenter notes/).fill("Say it slowly");
+  let out = await exported(page);
+  expect(out.name === "sante-donnees-2026.story.html", "file name: " + out.name);
+  expect(out.html.includes("Findings"), "the exported file does not hold the deck");
+  expect(!out.html.includes("Say it slowly") && (await out.player.locator(".sp-notes-btn").isHidden()), "the exported file holds the presenter notes");
+  await out.player.locator(".sp-byline", { hasText: "A. Author" }).waitFor();
+  await out.done();
+  await page.getByLabel(/^Include presenter notes/).check();
+  out = await exported(page);
+  await out.player.locator(".sp-notes-btn").click();
+  await out.player.locator(".sp-notes", { hasText: "Say it slowly" }).waitFor();
+  await out.done();
+});
+
+await check("export-layout", async (open) => {
+  // Pictures of any shape and a table of seven columns fit an exported file's stage.
+  const page = await open();
+  const picture = (w, h) => "data:image/svg+xml;base64," + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="teal"/></svg>`).toString("base64");
+  const columns = ["County", "Total population", "Median household income", "People below the poverty level", "People without health insurance", "Adults with high blood pressure", "Adults with diabetes"];
+  const jump = { transition: { kind: "jump", ms: 0 }, narrative: "Beside it." };
+  const deck = {
+    id: "story9",
+    title: "Shapes",
+    scenes: [
+      { id: "a", title: "Tall", stage: { type: "image", src: picture(900, 2400), alt: "Tall" }, ...jump },
+      { id: "b", title: "Wide", stage: { type: "image", src: picture(3200, 900), alt: "Wide" }, ...jump },
+      { id: "c", title: "Table", stage: { type: "table", columns, rows: Array.from({ length: 30 }, (_, i) => ["County " + i, 1e4 + i, 41000, 21.5, 12.4, 41.2, 14.9]), source: "DENR" }, ...jump },
+    ],
+  };
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Open .story.json" }).click()]);
+  await chooser.setFiles({ name: "shapes.story.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(deck)) });
+  await page.locator(".st-item", { hasText: "Tall" }).waitFor();
+  const { player, done } = await exported(page);
+  for (const [name, ratio] of [["Tall", 900 / 2400], ["Wide", 3200 / 900]]) {
+    await player.locator(`.sp-figure img[alt="${name}"]`).waitFor();
+    const box = await player.evaluate(() => {
+      const [img, bar, card] = [".sp-figure img", ".sp-bar", ".sp-card"].map((q) => document.querySelector(q).getBoundingClientRect());
+      return { ratio: img.width / img.height, inside: img.top >= 0 && img.left >= 0 && img.bottom <= bar.top && img.right <= card.left, card: card.width };
+    });
+    expect(box.inside && Math.abs(box.ratio - ratio) < 0.02 && box.card === 416, name + ": " + JSON.stringify(box));
+    if (shots) await player.screenshot({ path: path.join(shots, `${which}-${name}.png`) });
+    await player.keyboard.press("ArrowRight");
+  }
+  await player.locator(".sp-table th").first().waitFor();
+  const table = await player.evaluate(() => {
+    const box = document.querySelector(".sp-table-scroll");
+    return { over: box.scrollWidth - box.clientWidth, text: document.querySelector(".sp-table-card").textContent };
+  });
+  expect(table.over <= 0 && !table.text.includes("DENR"), "table: " + JSON.stringify({ ...table, text: table.text.slice(0, 60) }));
+  await done();
 });
 
 await browser.close();
