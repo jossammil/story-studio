@@ -6,6 +6,7 @@ import {
   STORY_FORMAT,
   STORY_VERSION,
   LAYOUTS,
+  LIMITS,
   TRANSITIONS,
   addScene,
   createStory,
@@ -18,6 +19,7 @@ import {
   sceneLabel,
   updateScene,
   updateStory,
+  withoutNotes,
 } from "./story/core/model.js";
 import { createPlayer } from "./story/core/player.js";
 import { encryptPayload } from "./story/core/crypto.js";
@@ -73,6 +75,7 @@ let decks = await loadDecks();
 let activeDeckId = decks[0].id;
 let activeSceneId = decks[0].scenes[0]?.id || null;
 let exportPassphrase = "";
+let exportNotes = false;
 
 const deck = () => decks.find((d) => d.id === activeDeckId) || decks[0];
 const scene = () => deck().scenes.find((s) => s.id === activeSceneId) || deck().scenes[0] || null;
@@ -157,6 +160,16 @@ function presentDeck() {
   player.open(document.body);
 }
 
+/** A file name from a title: accented letters become plain ones, anything else a dash. */
+const slug = (title, fallback) =>
+  (title || "")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 60)
+    .replace(/^-|-$/g, "") || fallback;
+
 async function exportHtml() {
   const d = deck();
   if (!d.scenes.length) return;
@@ -164,7 +177,7 @@ async function exportHtml() {
     fetch(new URL(__PLAYER_FOLDER__ + "/player.js", document.baseURI)).then((r) => r.text()),
     fetch(new URL(__PLAYER_FOLDER__ + "/player.css", document.baseURI)).then((r) => r.text()),
   ]);
-  const exportedStory = { format: STORY_FORMAT, version: STORY_VERSION, ...d };
+  const exportedStory = { format: STORY_FORMAT, version: STORY_VERSION, ...(exportNotes ? d : withoutNotes(d)) };
   const encrypted = exportPassphrase ? await encryptPayload({ story: exportedStory, assets: [] }, exportPassphrase) : null;
   const html = packSingleFile({
     title: d.title,
@@ -174,13 +187,12 @@ async function exportHtml() {
     assets: [],
     encrypted,
   });
-  const slug = (d.title || "story").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "story";
-  saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), slug + ".story.html");
+  saveBlob(new Blob([html], { type: "text/html;charset=utf-8" }), slug(d.title, "story") + ".story.html");
 }
 
 function saveJson() {
   const d = deck();
-  saveBlob(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" }), (d.title || "deck").toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".story.json");
+  saveBlob(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" }), slug(d.title, "deck") + ".story.json");
 }
 
 function openJson() {
@@ -229,7 +241,25 @@ const bridge = createBridge({
     render();
     dispatchEvent(new Event("studio:bridge"));
   },
+  onBusy: () => dispatchEvent(new Event("studio:bridge")),
 });
+
+/** Names the scene in the list again while its title or number is typed. */
+function relabel() {
+  const i = deck().scenes.indexOf(scene());
+  const label = document.querySelector(".st-item.active .st-item-title");
+  if (label) label.textContent = `${i + 1}. ${sceneLabel(scene(), i)}`;
+}
+
+/** A box for part of a slide's big number. */
+function statField(sc, key, label, max) {
+  const edit = (value) => {
+    const { stage } = deck().scenes.find((s) => s.id === sc.id);
+    commitDeck(updateScene(deck(), sc.id, { stage: { ...stage, stat: { ...stage.stat, [key]: value } } }), false);
+    relabel();
+  };
+  return h("label", { class: "st-field" }, h("span", { text: label }), h("input", { type: "text", id: "st-stat-" + key, value: sc.stage.stat[key], maxlength: max, oninput: (e) => edit(e.target.value) }));
+}
 
 function render() {
   // Typing doesn't redraw, so handlers read deck() again: `d` is the deck as it was drawn.
@@ -286,6 +316,7 @@ function render() {
       { class: "st-row" },
       h("button", { type: "button", text: "+ Title", onclick: () => addNewScene({ type: "title" }, "Title") }),
       h("button", { type: "button", text: "+ Slide", onclick: () => addNewScene({ type: "text" }, "Slide") }),
+      h("button", { type: "button", text: "+ Big number", onclick: () => addNewScene({ type: "text", align: "center", stat: { value: "1 in 4", label: "" } }) }),
       h("button", { type: "button", text: "+ Image", onclick: uploadImage }),
       h("button", { type: "button", text: "+ Sketch", onclick: uploadSketch }),
       h("button", { type: "button", text: "+ Table", onclick: uploadTable }),
@@ -347,6 +378,19 @@ function render() {
         }),
       ),
       h(
+        "label",
+        { class: "st-field" },
+        h("span", { text: "Byline (shown on an opening title card)" }),
+        h("input", {
+          type: "text",
+          id: "st-author",
+          value: d.author,
+          placeholder: "Your name, team or date",
+          maxlength: LIMITS.title,
+          oninput: (e) => save(updateStory(decks, d.id, { author: e.target.value }), false),
+        }),
+      ),
+      h(
         "div",
         { class: "st-row" },
         h(
@@ -371,6 +415,13 @@ function render() {
           }),
         ),
       ),
+      h(
+        "label",
+        { class: "st-check" },
+        h("input", { type: "checkbox", id: "st-export-notes", checked: exportNotes, onchange: (e) => (exportNotes = e.target.checked) }),
+        h("span", { text: "Include presenter notes in the exported .story.html" }),
+      ),
+      h("p", { class: "st-note", text: "Anyone with the file can read them. Presenting from the file with your notes needs them." }),
     ),
     sc
       ? h(
@@ -400,9 +451,14 @@ function render() {
             h("input", {
               type: "text",
               value: sc.title,
-              oninput: (e) => commitDeck(updateScene(deck(), sc.id, { title: e.target.value }), false),
+              oninput: (e) => {
+                commitDeck(updateScene(deck(), sc.id, { title: e.target.value }), false);
+                relabel();
+              },
             }),
           ),
+          sc.stage.stat && statField(sc, "value", "Number (such as 24%, 1 in 4 or $41,000)", LIMITS.statValue),
+          sc.stage.stat && statField(sc, "label", "What it counts", LIMITS.statLabel),
           h(
             "label",
             { class: "st-field" },
